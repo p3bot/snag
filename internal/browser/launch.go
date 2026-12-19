@@ -126,15 +126,16 @@ func (bm *BrowserManager) launchBrowser(ctx context.Context, headless bool) (*ro
 		logger.Verbose("Using custom user agent: %s", bm.userAgent)
 	}
 
-	l, err = bm.applyLaunchProfile(l)
+	l, err = bm.applyLaunchProfile(l, headless)
 	if err != nil {
 		return nil, err
 	}
 
-	l = l.Set("remote-debugging-port", fmt.Sprintf("%d", bm.port))
+	l = l.Set("remote-debugging-port", strconv.Itoa(bm.launchPort(headless)))
 
 	controlURL, err := l.Launch()
 	if err != nil {
+		bm.discardFailedLaunch(l)
 		return nil, bm.wrapLaunchError(err)
 	}
 	logger.Debug("Browser launched with control URL: %s", controlURL)
@@ -188,20 +189,21 @@ func (bm *BrowserManager) OpenBrowserOnly(ctx context.Context) error {
 	l := withRealUserLaunchFlags(launcher.New().Context(ctx).
 		Bin(path).
 		Leakless(false), false).
-		Set("remote-debugging-port", fmt.Sprintf("%d", bm.port))
+		Set("remote-debugging-port", strconv.Itoa(bm.launchPort(false)))
 
 	if bm.userAgent != "" {
 		l = l.Set("user-agent", bm.userAgent)
 		logger.Verbose("Using custom user agent: %s", bm.userAgent)
 	}
 
-	l, err = bm.applyLaunchProfile(l)
+	l, err = bm.applyLaunchProfile(l, false)
 	if err != nil {
 		return err
 	}
 
 	controlURL, err := l.Launch()
 	if err != nil {
+		bm.discardFailedLaunch(l)
 		return bm.wrapLaunchError(err)
 	}
 
@@ -238,29 +240,39 @@ func (bm *BrowserManager) warnIgnoredLaunchFlags() {
 	}
 }
 
-func (bm *BrowserManager) applyLaunchProfile(l *launcher.Launcher) (*launcher.Launcher, error) {
+// launchPort is the remote debugging port for a launch. A visible browser
+// listens on the shared port so later snag runs attach to it. A headless
+// browser takes a free port from Chrome (0) so concurrent snag runs cannot
+// attach to it and lose their connection when its owner closes it.
+func (bm *BrowserManager) launchPort(headless bool) int {
+	if headless {
+		return 0
+	}
+	return bm.port
+}
+
+func (bm *BrowserManager) applyLaunchProfile(l *launcher.Launcher, headless bool) (*launcher.Launcher, error) {
 	if bm.tempProfile && bm.userDataDir != "" {
 		return l, fmt.Errorf("user-data-dir and temp-profile are mutually exclusive")
 	}
-	if bm.tempProfile {
-		logger.Verbose("Using ephemeral user data directory")
-		return l, nil
+	profile, err := ResolveLaunchProfile(bm.userDataDir, bm.tempProfile, headless)
+	if err != nil {
+		return l, fmt.Errorf("failed to resolve launch profile: %w", err)
 	}
-
-	dir := bm.userDataDir
-	if dir == "" {
-		var err error
-		dir, err = DefaultLaunchProfile()
+	if profile.Ephemeral {
+		dir, err := newEphemeralProfile()
 		if err != nil {
-			return l, fmt.Errorf("failed to resolve launch profile: %w", err)
+			return l, err
 		}
-		bm.userDataDir = dir
+		profile.Path, profile.Exists = dir, true
+		bm.profile = profile
+		logger.Verbose("Using ephemeral user data directory: %s", dir)
+		return l.Set("user-data-dir", dir), nil
 	}
 
-	created := false
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
+	dir := profile.Path
+	if !profile.Exists {
 		logger.Verbose("Creating user data directory: %s", dir)
-		created = true
 	}
 
 	if err := EnsureUserDataDir(dir); err != nil {
@@ -271,32 +283,34 @@ func (bm *BrowserManager) applyLaunchProfile(l *launcher.Launcher) (*launcher.La
 		)
 		return l, err
 	}
-	if created {
+	if !profile.Exists {
 		logger.Verbose("User data directory created: %s", dir)
 	}
 
+	bm.profile = profile
 	l = l.Set("user-data-dir", dir)
 	logger.Verbose("Using user data directory: %s", dir)
 	return l, nil
 }
 
-func extraInstanceSuggestion(port int) string {
-	if port <= 0 || port == defaultRemoteDebugPort {
-		port = extraInstanceDebugPort
+// ephemeralDir is the launch's profile dir when snag owns it and may delete it.
+func (bm *BrowserManager) ephemeralDir() string {
+	if bm.profile.Ephemeral {
+		return bm.profile.Path
 	}
-	return fmt.Sprintf("snag --temp-profile --force-headless --port %d <url>", port)
+	return ""
 }
 
 func (bm *BrowserManager) wrapLaunchError(err error) error {
 	err = fmt.Errorf("failed to launch browser: %w", err)
-	if bm.tempProfile || !profileLockPresent(bm.userDataDir) {
+	if bm.profile.Ephemeral || !profileLockPresent(bm.profile.Path) {
 		return err
 	}
 	logger.ErrorWithSuggestion(
 		"Launch profile is in use by another Chrome process",
-		extraInstanceSuggestion(bm.port),
+		"add --temp-profile, or close the browser using this profile",
 	)
-	return fmt.Errorf("%w: %s: %w", ErrProfileInUse, bm.userDataDir, err)
+	return fmt.Errorf("%w: %s: %w", ErrProfileInUse, bm.profile.Path, err)
 }
 
 func (bm *BrowserManager) abandonLauncher(l *launcher.Launcher) {
@@ -304,8 +318,20 @@ func (bm *BrowserManager) abandonLauncher(l *launcher.Launcher) {
 		return
 	}
 	l.Kill()
-	if bm.tempProfile {
+	// Cleanup deletes the launcher's user-data-dir, so it must only run on
+	// snag's per-launch ephemeral dir, never a persistent or user-supplied one.
+	if bm.ephemeralDir() != "" {
 		l.Cleanup()
+	}
+}
+
+// discardFailedLaunch tears down after Launch errors. Cleanup would block
+// forever if Chrome never started, so the ephemeral dir is removed directly.
+func (bm *BrowserManager) discardFailedLaunch(l *launcher.Launcher) {
+	l.Kill()
+	if dir := bm.ephemeralDir(); dir != "" {
+		_ = os.RemoveAll(dir)
+		bm.profile = LaunchProfile{}
 	}
 }
 

@@ -41,13 +41,13 @@ snag --port 9223 https://example.com
 - Attempts to connect **only** to port 9223
 - No auto-detection of browsers on other ports
 - If browser responds on that port → Connect to it
-- If no browser responds → Launch new browser on that port
+- If no browser responds → Launch a new browser. A visible launch listens on that port; a headless launch uses a private port
 
 **Connection strategy:**
 
-1. Try to connect to specified port
-2. If connection fails, attempt to launch on specified port
-3. Launch may fail if another Chrome instance already running (Chrome locks profile)
+1. Try to connect to specified port (skipped with `--force-headless`)
+2. If connection fails, launch: visible on the specified port, headless on a private port
+3. A visible launch may fail if another Chrome holds the persistent profile (Chrome locks profiles)
 
 #### Interaction Matrix
 
@@ -56,10 +56,10 @@ snag --port 9223 https://example.com
 | Combination                     | Behavior                 | Notes                                     |
 | ------------------------------- | ------------------------ | ----------------------------------------- |
 | `--port 9222` (default)         | Connect/launch on 9222   | Standard behavior                         |
-| `--port 9223` + no browser      | Launch on port 9223      | New instance                              |
+| `--port 9223` + no browser      | Launch headless          | Private port; 9223 is not used            |
 | `--port 9223` + browser on 9223 | Connect to existing      | Reuse instance                            |
 | `--port 9223` + browser on 9222 | No cross-detection       | 9222 browser not detected, try 9223       |
-| `--port` + `--force-headless`   | Launch headless on port  | Works normally                            |
+| `--port` + `--force-headless`   | **Warning**, ignore flag | Headless launches use a private port      |
 | `--port` + `--kill-browser`     | Kill browser on port     | Works normally                            |
 | `--port` + skill verb           | **Flag ignored**         | Skill modes do not connect to a browser   |
 | `--port` + `--doctor`           | Check custom port status | Works normally                            |
@@ -76,13 +76,15 @@ snag --port 9223 https://example.com
 | Same profile, different ports                        | Attempt launch, Chrome will error         | Chrome locks user data directories - **documented limitation**         |
 | Same port, different profiles                        | Port in use error                         | Cannot run multiple browsers on same port                              |
 | Connecting to existing + different `--user-data-dir` | **Warn**, continue connecting             | "Warning: --user-data-dir ignored when connecting to existing browser" |
-| Neither specified                                    | Port 9222 + persistent snag profile       | Default profile is a singleton                                         |
+| Neither specified, visible launch                    | Port 9222 + persistent snag profile       | Chrome locks the profile: one visible snag browser at a time           |
+| Neither specified, headless launch                   | Private port + ephemeral profile          | Parallel headless runs do not interact                                 |
 
 **Multi-instance support:**
 
-- Different ports + different `--user-data-dir` or `--temp-profile` → Multiple isolated browser instances
+- Headless launches never use `--port`; each takes a private port and an ephemeral profile, so any number can run in parallel
+- Visible launches: different ports + different `--user-data-dir` or `--temp-profile` → multiple isolated browser instances
 - Same port → Only one instance (conflict)
-- Same profile (including two unspecified launches) → Chrome prevents (directory lock)
+- Same profile (including two unspecified visible launches) → Chrome prevents (directory lock)
 
 **Content Source Interactions:**
 
@@ -202,8 +204,8 @@ snag --open-browser --port 9223 --user-data-dir ~/.snag/profile1
 
 **Multi-instance considerations:**
 
-- Different ports enable multiple browser instances
-- Requires `--temp-profile` or a different `--user-data-dir` for each extra instance (Chrome locks profiles; the unspecified default is a singleton)
+- `--port` selects the browser to attach to and the port a visible launch listens on. Headless launches use a private port, and `--port` with `--force-headless` is ignored with a warning
+- Extra visible instances need a different port plus `--temp-profile` or a different `--user-data-dir` (Chrome locks profiles)
 - Each instance independent (sessions, cookies, authentication)
 
 ---

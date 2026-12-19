@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Busy Page</title>
+</head>
+<body>
+    <h1>Busy Page</h1>
+    <p>This page never goes quiet.</p>
+    <p id="ticker">0</p>
+
+    <script>
+        var n = 0;
+        setInterval(function() {
+            n++;
+            document.getElementById('ticker').textContent = String(n);
+            fetch('simple.html?poll=' + n, { cache: 'no-store' });
+        }, 200);
+    </script>
+</body>
+</html>

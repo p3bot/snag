@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -165,6 +166,24 @@ func TestCLI_SIGINT_DuringFetch(t *testing.T) {
 	_ = stdout
 }
 
+// TestCLI_SIGINT_DuringSettle interrupts while a busy page is settling. The
+// fetch must report the interrupt, not success.
+func TestCLI_SIGINT_DuringSettle(t *testing.T) {
+	if !isBrowserAvailable() {
+		t.Skip("Browser not available, skipping browser integration test")
+	}
+
+	server := startTestServer(t)
+	started := make(chan struct{})
+	close(started)
+
+	_, stderr, err := runSnagSignalOnStderr(t, os.Interrupt, started, "Waiting for page to stabilize",
+		"--force-headless", "--verbose", "--timeout", "30", server.URL+"/busy.html")
+	assertExitCode(t, err, ExitCodeInterrupt)
+	assertInterruptStderr(t, stderr)
+	assertNotContains(t, stderr, "Fetched successfully")
+}
+
 func TestCLI_SIGTERM_DuringFetch(t *testing.T) {
 	if !isBrowserAvailable() {
 		t.Skip("Browser not available, skipping browser integration test")
@@ -278,11 +297,10 @@ func hangingDebugPort(t *testing.T) (port int, accepted <-chan struct{}) {
 			default:
 				close(ch)
 			}
+			// Never respond; hold the connection until snag gives up on it.
 			go func(c net.Conn) {
 				defer c.Close()
-				buf := make([]byte, 1)
-				_, _ = c.Read(buf)
-				_, _ = c.Read(buf)
+				_, _ = io.Copy(io.Discard, c)
 			}(conn)
 		}
 	}()
@@ -319,6 +337,7 @@ func runSnagSignalOnStderr(t *testing.T, sig os.Signal, started <-chan struct{},
 func runSnagSignalled(t *testing.T, sig os.Signal, started <-chan struct{}, needle string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	cmd := exec.Command(snagBin, args...)
+	cmd.Dir = workDir
 	var outBuf bytes.Buffer
 	var errMu sync.Mutex
 	var errBuf bytes.Buffer

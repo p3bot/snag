@@ -412,38 +412,33 @@ done
 
 ### CI/CD Integration
 
-Unspecified launches share a persistent profile (a Chromium singleton). CI jobs should pass `--temp-profile` so parallel jobs and leftover Chrome on a shared runner cannot hit the profile lock.
+Headless launches use a fresh temporary profile and a private debugging port, so parallel jobs do not share state or interfere with each other.
 
 ```bash
 # Fetch documentation in CI pipeline
-snag --temp-profile --force-headless --timeout 30 https://docs.example.com > docs.md
+snag --force-headless --timeout 30 https://docs.example.com > docs.md
 
 # Fetch without progress logs (default)
-snag --temp-profile --force-headless https://example.com > output.md
+snag --force-headless https://example.com > output.md
 ```
 
 ## Authentication
 
-Launched browsers share one persistent snag profile (not your everyday Chrome/Chromium profile):
+snag keeps two kinds of launch profile:
+
+- Visible launches (`--open-browser`) use one persistent snag profile, so a login you make there is kept.
+- Headless launches use a fresh temporary profile (`$TMPDIR/snag-chrome-*`) that is deleted when snag exits; one left by a hard-killed run is removed by the next. Bot-defence services (such as DataDome and HUMAN) store a headless verdict in a cookie, and a shared profile would carry that block into every later fetch.
+
+The persistent profile is not your everyday Chrome/Chromium profile:
 
 - Linux: `$XDG_STATE_HOME/snag/chrome` when that variable is non-empty and absolute; otherwise `$HOME/.local/state/snag/chrome`
 - macOS: `$HOME/Library/Application Support/snag/chrome`
 
-Relative or empty `XDG_STATE_HOME` is ignored. The directory is created on first launch. Headless close and `--kill-browser` do not delete it.
+Relative or empty `XDG_STATE_HOME` is ignored. The directory is created on first visible launch. `--kill-browser` does not delete it.
 
-That profile is a Chromium singleton. A second unspecified launch (including `--force-headless --port 9223` while a visible snag browser still holds the default profile) fails with Chrome's profile lock. Extra instances use `--temp-profile` or a different `--user-data-dir`. `--user-data-dir` and `--temp-profile` are mutually exclusive.
+Chrome locks a profile while it runs, so only one visible snag browser can use the persistent profile. Use `--temp-profile` for a visible browser without your saved logins, or `--user-data-dir` for another profile. `--user-data-dir` and `--temp-profile` are mutually exclusive.
 
-### Method 1: Login, quit, then headless
-
-```bash
-snag --open-browser
-# Log in in the window, then quit the browser
-
-snag https://private.example.com
-# Headless launch reuses the same snag profile (cookies persist)
-```
-
-### Method 2: Leave the window open (same-port CDP)
+### Method 1: Leave the window open (recommended)
 
 ```bash
 snag --open-browser
@@ -451,8 +446,20 @@ snag --open-browser
 
 snag https://private.example.com
 snag -t "dashboard" -o data.md
-# Attaches via CDP; does not launch a second profile
+# Attaches via CDP and uses the logged-in session
 ```
+
+### Method 2: Headless with the persistent profile
+
+```bash
+snag --open-browser
+# Log in in the window, then quit the browser
+
+snag --user-data-dir ~/.local/state/snag/chrome https://private.example.com
+# Headless launch opts in to the persistent profile (cookies persist)
+```
+
+Headless visits then write cookies back to the persistent profile, including bot-defence verdicts. Prefer Method 1.
 
 ### Method 3: Existing Chromium session
 
@@ -466,10 +473,10 @@ Connecting to an already-running debugging browser keeps that browser's own prof
 ### Method 4: Isolation and real Chrome profiles
 
 ```bash
-# Ephemeral (old Rod temp behaviour); headless close deletes the dir
-snag --temp-profile https://example.com
+# Visible browser with a throwaway profile
+snag --open-browser --temp-profile
 
-# Work vs personal, or a second instance on another port
+# Work vs personal, or a second visible instance on another port
 snag --open-browser --port 9223 --user-data-dir ~/.snag/work
 
 # Your real Chrome profile (Chrome must be closed; risk of corruption)
@@ -646,7 +653,7 @@ snag --port 9223 https://example.com
 --force-headless           Force headless mode even if Chromium is running
 -b, --open-browser         Open Chromium browser in visible state (no URL required)
 -k, --kill-browser         Kill browser processes with remote debugging enabled
---user-data-dir <dir>      Chromium user data directory (overrides the persistent snag profile)
+--user-data-dir <dir>      Chromium user data directory (overrides the launch profile)
 --temp-profile             Ephemeral profile for this launch (mutually exclusive with --user-data-dir)
 ```
 

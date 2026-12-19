@@ -216,9 +216,9 @@ deps: update rod to v0.116.2
 
 **Test Suite:**
 
-- **230 test functions** across 14 test files
 - Unit tests live beside each `internal/` package
-- Integration tests (browser-dependent) live in `internal/cli/cli_test.go`
+- Integration tests (browser-dependent) live in `internal/cli/cli_test.go` and `internal/cli/signal_test.go`
+- CLI tests run snag in a temporary working directory with `TMPDIR` pointed inside it, so no output or Chrome profile lands in the repository or the system temp dir
 
 **Running Tests:**
 
@@ -270,7 +270,7 @@ go test -v -cover ./...              # With coverage
 - Single Cobra root. No product subcommands. Do not add `snag tabs list`, `snag skill`, or `snag completion`.
 - First clear-text positional is always a URL/address (bare hosts allowed). `snag skill` fetches host `skill`.
 - Product modes are flags: `--list-tabs`, `--all-tabs`, `--open-browser`, `--kill-browser`, `--doctor`, `--skill`, `--skill-install`, `--skill-list`, `--skill-uninstall`.
-- Launch profile flags: `--user-data-dir`, `--temp-profile` (mutually exclusive). Unspecified launches use a persistent snag profile, not Rod's per-launch temp dir.
+- Launch profile flags: `--user-data-dir`, `--temp-profile` (mutually exclusive). Unspecified visible launches use a persistent snag profile; unspecified headless launches are ephemeral.
 
 **File Structure:**
 
@@ -300,7 +300,12 @@ internal/cli/emit.go           # processBatchTabs, processBatchURLs, emitPage
 2. Launch headless (if none found)
 3. Open only (`--open-browser`)
 
-Unspecified launches share one persistent profile: `$XDG_STATE_HOME/snag/chrome` on Linux (default `~/.local/state/snag/chrome`; relative or empty `XDG_STATE_HOME` is ignored) or `~/Library/Application Support/snag/chrome` on macOS. That profile is a Chromium singleton. Extra instances need `--temp-profile` or `--user-data-dir`. Headless close and `--kill-browser` do not delete the default profile. `--force-headless` on another port still uses the default profile unless an isolation flag is set.
+Launch policy lives in `internal/browser` (`ResolveLaunchProfile`, `launchPort`):
+
+- Visible launches use one persistent profile: `$XDG_STATE_HOME/snag/chrome` on Linux (default `~/.local/state/snag/chrome`; relative or empty `XDG_STATE_HOME` is ignored) or `~/Library/Application Support/snag/chrome` on macOS. Chrome locks it, so one visible snag browser at a time. They listen on `--port` so later runs attach.
+- Headless launches use an ephemeral profile unless `--user-data-dir` is set, and a private port (`--remote-debugging-port=0`). Bot-defence cookies (DataDome, HUMAN) persist a headless verdict, so a shared headless profile gets blocked after one visit. A shared port lets concurrent runs attach to a browser whose owner then closes it.
+- Ephemeral profiles are snag-owned `$TMPDIR/snag-chrome-*` dirs, deleted on close. Each ephemeral launch first sweeps dirs no Chrome can be using (stale `SingletonLock`, or unlocked and unchanged for over an hour). Only a profile the manager's resolved `LaunchProfile` marks ephemeral may ever be deleted.
+- `--kill-browser` does not delete the persistent profile.
 
 **Tab Management (Phase 2):**
 
@@ -411,8 +416,8 @@ snag -t 2 --wait-for ".loaded"         # Wait for selector
 - Browser not found: Install Chromium-based browser (Firefox NOT supported)
 - Connection refused: Try different port `--port 9223`
 - Timeout: Increase with `--timeout 60`
-- Auth required: `snag --open-browser`, log in, quit or leave open; later `snag <url>` reuses the persistent snag profile (or CDP-attaches if left open). Extra instances: `--temp-profile`
-- Profile lock on a second launch: use `--temp-profile` or a different `--user-data-dir` (Chrome locks the default snag profile)
+- Auth required: `snag --open-browser`, log in, leave it open; later `snag <url>` CDP-attaches and uses the session
+- Profile lock on a second visible launch: use `--temp-profile` or a different `--user-data-dir` (Chrome locks the persistent snag profile)
 - Empty output: Try `--format html` or `--wait-for <selector>`
 - Tab errors: Run `snag --list-tabs` first to see available tabs
 - Stuck browser processes: Use `--kill-browser` to force-kill debugging browsers
@@ -456,10 +461,11 @@ Include this output when reporting issues.
 
 ## Important Implementation Notes
 
-**Critical Bug Fix - Remote Debugging Port:**
+**Remote Debugging Port:**
 
-- ALWAYS explicitly set `--remote-debugging-port` flag (`internal/browser`)
-- Rod's launcher won't set it for default port 9222, causing random port selection
+- ALWAYS explicitly set `--remote-debugging-port` (`launchPort` in `internal/browser`)
+- Visible launches use `--port`; Rod's launcher omits the flag for 9222, so it must be set
+- Headless launches use 0 so Chrome picks a free port that only the launching process knows
 - Test with both default and custom ports
 
 **Tab Indexing:**

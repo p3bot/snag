@@ -15,12 +15,12 @@
 
 **Empty string:**
 
-- Behavior: **Warning + Ignored**, fall through to the persistent snag profile (XDG/darwin path below)
+- Behavior: **Warning + Ignored**, fall through to the default launch profile (below)
 - Warning message: "Warning: --user-data-dir is empty, using default profile"
 
 **Whitespace-only string:**
 
-- Behavior: **Warning + Ignored** after trimming, fall through to the persistent snag profile
+- Behavior: **Warning + Ignored** after trimming, fall through to the default launch profile
 - All string arguments trimmed using `strings.TrimSpace()`
 - Same warning as empty string
 
@@ -65,11 +65,12 @@
 
 **Default value (no flag):**
 
-- Persistent snag profile shared by Chrome, Chromium, Edge, and Brave launches
-- Linux: `$XDG_STATE_HOME/snag/chrome` when non-empty and absolute, otherwise `$HOME/.local/state/snag/chrome`
-- macOS: `$HOME/Library/Application Support/snag/chrome`
+- Visible launches: persistent snag profile shared by Chrome, Chromium, Edge, and Brave launches
+  - Linux: `$XDG_STATE_HOME/snag/chrome` when non-empty and absolute, otherwise `$HOME/.local/state/snag/chrome`
+  - macOS: `$HOME/Library/Application Support/snag/chrome`
+  - Chrome locks it: a second visible launch fails with `launch profile is in use`; use `--temp-profile` or another `--user-data-dir`
+- Headless launches: ephemeral profile, deleted on close. Bot-defence cookies would otherwise turn one blocked headless visit into a permanent block
 - Not the vendor browser's own profile (`~/.config/google-chrome`, etc.) unless you pass that path to `--user-data-dir`
-- Singleton: a second unspecified launch fails with Chrome's profile lock; use `--temp-profile` or another `--user-data-dir`
 
 **`--temp-profile`:**
 
@@ -82,7 +83,7 @@
 
 | Combination                                   | Behavior       | Notes                                                      |
 | --------------------------------------------- | -------------- | ---------------------------------------------------------- |
-| `--user-data-dir` + `--force-headless`        | Works normally | Launch headless with custom profile                        |
+| `--user-data-dir` + `--force-headless`        | Works normally | Launch headless with custom profile (opts in to persistence) |
 | `--user-data-dir` + `--open-browser` (no URL) | Works normally | Open visible browser with custom profile                   |
 | `--user-data-dir` + `--open-browser` + URLs   | Works normally | Open visible browser with custom profile, navigate to URLs |
 | `--user-data-dir` + `--kill-browser`          | **Flag ignored** | No browser launch needed                                   |
@@ -102,15 +103,14 @@
 
 **Multiple instances with same profile:**
 
-- Behavior: **Error** (exit 1) when a non-ephemeral launch fails and Chrome's `SingletonLock` is still in the profile dir
+- Behavior: **Error** (exit 1) when a non-ephemeral launch fails and a live Chrome holds `SingletonLock` in the profile dir (a stale lock from a crashed Chrome does not count)
 - Chrome/Chromium prevents multiple instances with the same profile directory
-- Error: `launch profile is in use` with suggestion `snag --temp-profile --force-headless --port 9223 <url>` (keeps a non-default `--port`)
-- Extra instances need `--temp-profile` or a different `--user-data-dir` (and usually a different `--port`)
+- Error: `launch profile is in use` with suggestion `add --temp-profile, or close the browser using this profile`
+- Extra visible instances need `--temp-profile` or a different `--user-data-dir`, and a different `--port`
 
 **Profile persistence:**
 
-- Headless browser: Profile persists between snag invocations
-- Visible browser: Profile persists between snag invocations
+- With `--user-data-dir`, headless and visible launches both keep the profile between snag invocations
 - All browser data stored in custom directory (cookies, sessions, cache, etc.)
 
 ## Content Source Interactions
@@ -273,7 +273,7 @@ snag --user-data-dir ~/.snag/profile --list-tabs           # ⚠️ Flag ignored
 
 1. Read flag value from CLI framework
 2. Trim whitespace using `strings.TrimSpace()`
-3. If empty after trim → Warn, use persistent snag profile
+3. If empty after trim → Warn, use the default launch profile (persistent when visible, ephemeral when headless)
 4. Expand tilde (`~`) to home directory
 5. If directory exists → Validate it's a directory and has permissions
 6. If directory doesn't exist → Accept the path; launch creates it with `os.MkdirAll(path, 0700)` (like `mkdir -p`, owner-only)
@@ -289,7 +289,7 @@ snag --user-data-dir ~/.snag/profile --list-tabs           # ⚠️ Flag ignored
    - If doesn't exist → Return the path (launch creates it `0700`; cookies live here)
    - If exists → Validate it's a directory and check permissions
 
-**snag default launch profile (not the vendor Chrome profile):**
+**snag default launch profile for visible launches (not the vendor Chrome profile; headless launches are ephemeral):**
 
 - Linux: `$XDG_STATE_HOME/snag/chrome` or `$HOME/.local/state/snag/chrome`
 - macOS: `$HOME/Library/Application Support/snag/chrome`

@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -66,11 +67,31 @@ func (p *Page) NavigateTimeout(url string, timeout time.Duration) error {
 	return p.rodPage.Timeout(timeout).Navigate(url)
 }
 
-func (p *Page) WaitStable(d time.Duration) error {
+// WaitStable waits until the page has been quiet (load done, no requests,
+// no DOM changes) for quiet, giving up after limit. Pages that poll or stream
+// never go quiet, so limit must be finite. It returns the load error, else the
+// DOM error, so a cap hit surfaces as context.DeadlineExceeded.
+func (p *Page) WaitStable(quiet, limit time.Duration) error {
 	if p == nil || p.rodPage == nil {
 		return fmt.Errorf("page is nil")
 	}
-	return p.rodPage.WaitStable(d)
+	tp := p.rodPage.Timeout(limit)
+	defer tp.CancelTimeout()
+
+	// Rod's WaitStable keeps only the first error to arrive, which is always
+	// the load result, so a DOM wait that hits the cap reports success.
+	var loadErr, domErr error
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); loadErr = tp.WaitLoad() }()
+	go func() { defer wg.Done(); tp.WaitRequestIdle(quiet, nil, nil, nil)() }()
+	go func() { defer wg.Done(); domErr = tp.WaitDOMStable(quiet, 0) }()
+	wg.Wait()
+
+	if loadErr != nil {
+		return loadErr
+	}
+	return domErr
 }
 
 func (p *Page) NavigationStatus() (int, error) {

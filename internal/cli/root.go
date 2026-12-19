@@ -189,7 +189,7 @@ OPTIONS:
       --force-headless         Force headless mode even if the browser is running
   -p, --port int               Chromium/Chrome remote debugging port (default 9222)
       --user-agent string      Override the browser user agent
-      --user-data-dir string   Chromium user data directory (overrides the persistent snag profile)
+      --user-data-dir string   Chromium user data directory (overrides the launch profile)
       --temp-profile           Ephemeral profile for this launch (mutually exclusive with --user-data-dir)
 
       --timeout int            Page load timeout in seconds (default %d)
@@ -229,7 +229,7 @@ func init() {
 	rootCmd.Flags().StringVarP(&waitFor, "wait-for", "w", "", "Wait for CSS selector before extracting content")
 	rootCmd.Flags().StringVarP(&tab, "tab", "t", "", "Fetch from existing tab by pattern (tab number or string)")
 	rootCmd.Flags().StringVar(&userAgent, "user-agent", "", "Override the browser user agent")
-	rootCmd.Flags().StringVar(&userDataDir, "user-data-dir", "", "Chromium user data directory (overrides the persistent snag profile)")
+	rootCmd.Flags().StringVar(&userDataDir, "user-data-dir", "", "Chromium user data directory (overrides the launch profile)")
 	rootCmd.Flags().BoolVar(&tempProfile, "temp-profile", false, "Ephemeral profile for this launch (mutually exclusive with --user-data-dir)")
 
 	rootCmd.Flags().IntVar(&timeout, "timeout", DefaultTimeout, "Page load timeout in seconds")
@@ -324,6 +324,10 @@ func validateFlagCombinations(cmd *cobra.Command, hasURLs bool, hasMultipleURLs 
 
 	if closeTab && forceHead {
 		logger.Warning("--close-tab is ignored in headless mode (tabs close automatically)")
+	}
+
+	if forceHead && cmd.Flags().Changed("port") {
+		logger.Warning("--port ignored with --force-headless (headless launches use a private port)")
 	}
 
 	if openBrowser && cmd.Flags().Changed("tab") {

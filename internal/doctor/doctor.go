@@ -34,9 +34,11 @@ type DoctorReport struct {
 	ProfilePath   string
 	ProfileExists bool
 
-	SnagProfilePath      string
-	SnagProfileExists    bool
-	SnagProfileEphemeral bool
+	// VisibleProfile and HeadlessProfile are the profiles each launch mode
+	// would use; ProfileError is set when they could not be resolved.
+	VisibleProfile  browser.LaunchProfile
+	HeadlessProfile browser.LaunchProfile
+	ProfileError    error
 
 	DefaultPortStatus *PortStatus
 	CustomPortStatus  *PortStatus // nil if --port not specified
@@ -98,15 +100,9 @@ func CollectDoctorInfo(snagVersion string, customPort int, profile ProfileFlags)
 		report.ProfileExists = exists
 	}
 
-	launch, err := browser.ResolveLaunchProfile(profile.UserDataDir, profile.TempProfile)
-	if err != nil {
-		report.SnagProfilePath = ""
-		report.SnagProfileExists = false
-		report.SnagProfileEphemeral = profile.TempProfile
-	} else {
-		report.SnagProfilePath = launch.Path
-		report.SnagProfileExists = launch.Exists
-		report.SnagProfileEphemeral = launch.Ephemeral
+	report.VisibleProfile, report.ProfileError = browser.ResolveLaunchProfile(profile.UserDataDir, profile.TempProfile, false)
+	if report.ProfileError == nil {
+		report.HeadlessProfile, report.ProfileError = browser.ResolveLaunchProfile(profile.UserDataDir, profile.TempProfile, true)
 	}
 
 	report.DefaultPortStatus = checkPortConnection(9222)
@@ -222,12 +218,11 @@ func (dr *DoctorReport) String() string {
 	}
 
 	buf.WriteString(dr.formatSection("snag Launch Profile"))
-	if dr.SnagProfileEphemeral {
-		buf.WriteString(dr.formatItem("Path", "ephemeral (--temp-profile)"))
-	} else if dr.SnagProfilePath != "" {
-		buf.WriteString(dr.formatCheck("Path", dr.SnagProfilePath, dr.SnagProfileExists))
-	} else {
+	if dr.ProfileError != nil {
 		buf.WriteString(dr.formatItem("Path", "(unresolved)"))
+	} else {
+		buf.WriteString(dr.formatProfile("Visible", dr.VisibleProfile))
+		buf.WriteString(dr.formatProfile("Headless", dr.HeadlessProfile))
 	}
 
 	if dr.ProfilePath != "" {
@@ -285,4 +280,11 @@ func (dr *DoctorReport) formatCheck(label, value string, ok bool) string {
 		mark = "✓"
 	}
 	return fmt.Sprintf("  %-20s %s %s\n", label+":", mark, value)
+}
+
+func (dr *DoctorReport) formatProfile(label string, p browser.LaunchProfile) string {
+	if p.Ephemeral {
+		return dr.formatItem(label, "ephemeral")
+	}
+	return dr.formatCheck(label, p.Path, p.Exists)
 }

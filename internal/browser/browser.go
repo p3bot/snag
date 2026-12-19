@@ -18,11 +18,7 @@ import (
 )
 
 const (
-	ConnectTimeout   = 10 * time.Second
-	StabilizeTimeout = 3 * time.Second
-
-	defaultRemoteDebugPort = 9222
-	extraInstanceDebugPort = 9223
+	ConnectTimeout = 10 * time.Second
 
 	// headlessWindow is the virtual display and window size for launched
 	// headless sessions. Chromium's headless default is 800x600; --screen-info
@@ -40,9 +36,12 @@ type BrowserManager struct {
 	userAgent        string
 	userDataDir      string
 	tempProfile      bool
-	forceHeadless    bool
-	openBrowser      bool
-	browserName      string
+	// profile is the user-data-dir resolved at launch; userDataDir and
+	// tempProfile stay as the user passed them.
+	profile       LaunchProfile
+	forceHeadless bool
+	openBrowser   bool
+	browserName   string
 }
 
 type BrowserOptions struct {

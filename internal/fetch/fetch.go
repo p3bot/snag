@@ -17,6 +17,13 @@ import (
 	"github.com/p3bot/snag/internal/logger"
 )
 
+const (
+	stabilizeQuiet = 3 * time.Second
+	// stabilizeLimit caps the settle wait. Settling is best effort: pages that
+	// poll or stream never go quiet and still have useful content.
+	stabilizeLimit = 10 * time.Second
+)
+
 type PageFetcher struct {
 	page    *browser.Page
 	timeout time.Duration
@@ -110,12 +117,15 @@ func (pf *PageFetcher) navigate(ctx context.Context, opts FetchOptions) error {
 }
 
 func (pf *PageFetcher) waitStable(ctx context.Context) error {
-	logger.Verbose("Waiting for page to stabilize...")
-	err := pf.page.WaitStable(browser.StabilizeTimeout)
-	if err != nil {
-		if e := fetchCanceled(ctx, err); e != nil {
-			return e
-		}
+	limit := min(stabilizeLimit, pf.timeout)
+	logger.Verbose("Waiting for page to stabilize (limit: %s)...", limit)
+	err := pf.page.WaitStable(stabilizeQuiet, limit)
+	if e := fetchCanceled(ctx, err); e != nil {
+		return e
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		logger.Verbose("Page still active after %s, using current content", limit)
+	} else if err != nil {
 		logger.Warning("Page did not stabilize: %v", err)
 	}
 	return nil
@@ -144,6 +154,9 @@ func (pf *PageFetcher) ready(ctx context.Context, opts FetchOptions) error {
 
 	if authErr := pf.detectAuth(); authErr != nil {
 		return authErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	logger.Verbose("Fetched successfully")

@@ -26,7 +26,7 @@ func TestPageNilGuards(t *testing.T) {
 	if err := p.NavigateTimeout("https://example.com", 0); err == nil {
 		t.Error("NavigateTimeout: expected error for nil page")
 	}
-	if err := p.WaitStable(0); err == nil {
+	if err := p.WaitStable(0, 0); err == nil {
 		t.Error("WaitStable: expected error for nil page")
 	}
 	if _, err := p.NavigationStatus(); err == nil {

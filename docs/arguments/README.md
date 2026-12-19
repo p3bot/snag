@@ -32,7 +32,7 @@
 - [**`--version`** / **`-v`** - Show version](./version.md)
 - [**`--all-tabs`** / **`-a`** - Process all open tabs](./all-tabs.md)
 - [**`--user-agent STRING`** - Override the browser user agent](./user-agent.md)
-- [**`--user-data-dir DIRECTORY`** - Override the persistent snag launch profile](./user-data-dir.md)
+- [**`--user-data-dir DIRECTORY`** - Override the launch profile](./user-data-dir.md)
 - [**`--temp-profile`** - Ephemeral launch profile](./temp-profile.md)
 - [**`--skill` / `--skill-install` / `--skill-list` / `--skill-uninstall` / `--local`** - Agent skill print and install](./skill.md)
 
@@ -76,7 +76,7 @@
 | `--list-tabs`      | `-l`    | Bool   | `false` | List all open tabs                         |
 | `--tab`            | `-t`    | String | -       | Fetch from existing tab (index or pattern) |
 | `--all-tabs`       | `-a`    | Bool   | `false` | Process all open tabs                      |
-| `--user-data-dir`  | -       | String | -       | Override persistent snag launch profile    |
+| `--user-data-dir`  | -       | String | -       | Override the launch profile                |
 | `--temp-profile`   | -       | Bool   | `false` | Ephemeral launch profile (mutex with `--user-data-dir`) |
 
 ### URL Input Flags
@@ -241,7 +241,7 @@ These determine the primary operation mode:
 - ✅ `--force-headless` - Browser mode
 - ✅ `--open-browser` - Open in visible browser
 - ✅ `--user-agent` - Override the browser user agent
-- ✅ `--user-data-dir` - Override persistent snag launch profile
+- ✅ `--user-data-dir` - Override the launch profile
 - ✅ `--temp-profile` - Ephemeral launch profile
 - ✅ Logging flags
 
@@ -272,7 +272,7 @@ These determine the primary operation mode:
 - ✅ `--force-headless` - Browser mode
 - ✅ `--open-browser` - Opens all URLs in tabs, NO fetch
 - ✅ `--user-agent` - Applied to all
-- ✅ `--user-data-dir` - Override persistent snag launch profile
+- ✅ `--user-data-dir` - Override the launch profile
 - ✅ `--temp-profile` - Ephemeral launch profile
 - ✅ Logging flags
 
@@ -368,7 +368,7 @@ See [open-browser.md](./open-browser.md) for complete details.
 **Compatible Flags:**
 
 - ✅ `--port` - Remote debugging port
-- ✅ `--user-data-dir` - Override persistent snag launch profile
+- ✅ `--user-data-dir` - Override the launch profile
 - ✅ `--temp-profile` - Ephemeral launch profile
 - ✅ Logging flags
 

@@ -23,12 +23,12 @@
 **When No Existing Browser:**
 
 - Flag is **silently ignored** (headless is already default behavior)
-- Browser launches in headless mode on default or specified port
+- Browser launches in headless mode on a private port
 
 **When Existing Browser Running:**
 
-- Default port (9222): Launch fails (port in use). If the default snag profile is also locked, snag reports `launch profile is in use`
-- Custom port via `--port`: Launches a new headless browser on that port, still using the default snag profile unless `--temp-profile` or `--user-data-dir` is set. A visible snag browser holding that profile causes `launch profile is in use`
+- snag does not attach to it and launches its own headless browser beside it
+- The headless browser uses a private port chosen by Chrome and an ephemeral profile (unless `--user-data-dir` is set), so it does not conflict with the running browser
 
 **Browser Mode Conflicts:**
 
@@ -69,7 +69,7 @@
 | Combination                                          | Behavior       | Notes                                                                           |
 | ---------------------------------------------------- | -------------- | ------------------------------------------------------------------------------- |
 | `--force-headless` + `--close-tab`                   | **Warning**    | `"Warning: --close-tab is ignored in headless mode (tabs close automatically)"` |
-| `--force-headless` + `--port`                        | Works normally | Launch headless on specified port                                               |
+| `--force-headless` + `--port`                        | **Warning**    | `"Warning: --port ignored with --force-headless (headless launches use a private port)"` |
 | `--force-headless` + `--output` / `--output-dir`     | Works normally | Output control unaffected by browser mode                                       |
 | `--force-headless` + `--format` (any)                | Works normally | Format conversion unaffected by browser mode                                    |
 | `--force-headless` + `--timeout`                     | Works normally | Navigation timeout applies                                                      |
@@ -84,10 +84,6 @@
 ```bash
 # Force headless when browser might be open (silently ignored if none open)
 snag --force-headless https://example.com
-
-# Force headless with custom port (default profile is a singleton; isolate it)
-snag --force-headless --port 9223 --temp-profile https://example.com
-snag --force-headless --port 9223 --user-data-dir /tmp/snag-profile https://example.com
 
 # Force headless with custom profile
 snag --force-headless --user-data-dir /tmp/snag-profile https://example.com
@@ -141,16 +137,17 @@ snag --force-headless --force-headless https://example.com
 2. If set with conflicting flags (`--open-browser`, tab operations) → Error
 3. If set with `--close-tab` → Warning (redundant)
 4. If no existing browser running → Silently ignore (default is headless)
-5. If existing browser on default port → Let connection fail (port conflict)
-6. If existing browser + custom `--port` → Launch new headless on custom port using the same resolved profile as any other unspecified launch (XDG/darwin default unless `--temp-profile` or `--user-data-dir` is set). If Chrome still holds `SingletonLock` after launch fails, snag reports `launch profile is in use` and suggests `snag --temp-profile --force-headless --port <port> <url>`.
+5. If set with `--port` → Warning (headless launches use a private port)
+6. Skip connecting and launch headless on a private port (`--remote-debugging-port=0`) with an ephemeral profile, or `--user-data-dir` when set. If Chrome holds a live `SingletonLock` on that directory, snag reports `launch profile is in use` and suggests `--temp-profile`.
 
 **Error Messages:**
 
 - Tab operation conflicts: `"Cannot use --force-headless with --tab (--tab requires existing browser connection)"`
-- Profile already locked: `"Launch profile is in use by another Chrome process"` with `Try: snag --temp-profile --force-headless --port 9223 <url>` (uses the requested port when it is not 9222)
+- Profile already locked (`--user-data-dir` only): `"Launch profile is in use by another Chrome process"` with `Try: add --temp-profile, or close the browser using this profile`
 
 **Warning Messages:**
 
 - With `--close-tab`: `"Warning: --close-tab is ignored in headless mode (tabs close automatically)"`
+- With `--port`: `"Warning: --port ignored with --force-headless (headless launches use a private port)"`
 
 ---

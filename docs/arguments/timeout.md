@@ -29,6 +29,7 @@
 **Scope:**
 
 - Timeout applies to **page navigation** and **`--wait-for` selector waiting**
+- After navigation, snag waits up to 10 seconds (or the timeout, if lower) for the page to settle: no network requests and no DOM changes for 3 seconds. A page that never settles (polling, streaming, live tickers) is not an error; snag uses the content it has
 - Does not apply to format conversion or PDF/PNG generation
 - Default timeout: 30 seconds (if flag not specified)
 
@@ -50,8 +51,8 @@ snag url1 url2 url3 --timeout 45
 ```
 
 - Timeout applied **per-URL individually** (not total operation time)
-- Each URL gets 45 seconds to load
-- Total operation could take 135+ seconds for 3 URLs
+- Each URL gets 45 seconds to load, plus up to 10 seconds to settle
+- Total operation could take 165+ seconds for 3 URLs
 
 **With `--url-file`:**
 

@@ -8,6 +8,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,12 +22,18 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/p3bot/snag/internal/testutil"
 )
 
 // TestMain runs before and after all tests to ensure cleanup
 var snagBin string
+
+// workDir is the working directory for snag subprocesses, so output written
+// to the current directory (auto-named PDF/PNG, batch saves) never lands in
+// the repository.
+var workDir string
 
 func TestMain(m *testing.M) {
 	if os.Getenv("SNAG_SIGNAL_HELPER") == "1" {
@@ -39,6 +46,20 @@ func TestMain(m *testing.M) {
 		os.Exit(ExitCodeError)
 	}
 	snagBin = filepath.Join(tmp, "snag")
+	workDir = filepath.Join(tmp, "work")
+	tmpDir := filepath.Join(tmp, "tmp")
+	for _, dir := range []string{workDir, tmpDir} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "mkdir %s: %v\n", dir, err)
+			os.Exit(ExitCodeError)
+		}
+	}
+	// Ephemeral Chrome profiles live under os.TempDir(). Tests that SIGKILL
+	// snag would otherwise leak them into the system temp dir.
+	if err := os.Setenv("TMPDIR", tmpDir); err != nil {
+		fmt.Fprintf(os.Stderr, "set TMPDIR: %v\n", err)
+		os.Exit(ExitCodeError)
+	}
 	if err := testutil.BuildSnag(snagBin); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(ExitCodeError)
@@ -167,7 +188,7 @@ func runSnagLaunch(args ...string) (stdout string, stderr string, err error) {
 
 func runSnagCmd(env []string, args ...string) (stdout string, stderr string, err error) {
 	cmd := exec.Command(snagBin, args...)
-	cmd.Dir = testutil.ModuleRoot()
+	cmd.Dir = workDir
 	if env != nil {
 		cmd.Env = env
 	}
@@ -949,7 +970,7 @@ func TestBrowser_ForceHeadless(t *testing.T) {
 	_ = output // May or may not contain mode indication
 }
 
-// TestBrowser_CustomPort tests --port flag with custom debugging port
+// TestBrowser_CustomPort tests that --port does not apply to a forced headless launch
 func TestBrowser_CustomPort(t *testing.T) {
 	if !isBrowserAvailable() {
 		t.Skip("Browser not available, skipping browser integration test")
@@ -966,9 +987,7 @@ func TestBrowser_CustomPort(t *testing.T) {
 
 	// Should successfully fetch content
 	assertContains(t, stdout, "# Example Heading")
-
-	output := stderr
-	_ = output
+	assertContains(t, stderr, "--port ignored with --force-headless")
 }
 
 // TestBrowser_Auth401Detection tests HTTP 401 authentication detection
@@ -2320,7 +2339,7 @@ func TestBrowser_URLFile_AutoHTTPS(t *testing.T) {
 
 	// Use testdata/urls-small.txt which has URLs without https://
 	// This will try to fetch https://example.com and https://httpbin.org/html (auto-prepended)
-	stdout, stderr, err := runSnagLaunch("--verbose", "--force-headless", "-d", tmpDir, "--url-file", "testdata/urls-small.txt")
+	stdout, stderr, err := runSnagLaunch("--verbose", "--force-headless", "-d", tmpDir, "--url-file", testutil.Testdata("urls-small.txt"))
 
 	// May succeed or fail depending on network access
 	// Just verify the URLs were loaded from file
@@ -2349,7 +2368,7 @@ func TestBrowser_URLFile_Comprehensive(t *testing.T) {
 	// - Inline comments with # and //
 	// - Auto-prepending https://
 	// - URLs with paths and query parameters
-	stdout, stderr, err := runSnagLaunch("--force-headless", "-d", tmpDir, "--url-file", "testdata/urls.txt")
+	stdout, stderr, err := runSnagLaunch("--force-headless", "-d", tmpDir, "--url-file", testutil.Testdata("urls.txt"))
 
 	// May succeed or fail depending on network access
 	// Verify the URLs were loaded (should have 7 valid URLs based on the file content)
@@ -2377,7 +2396,7 @@ func TestBrowser_URLFile_InvalidURLs_RealWorld(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	// Use testdata/urls-invalid.txt which has mix of valid and invalid URLs
-	stdout, stderr, err := runSnagLaunch("--force-headless", "-d", tmpDir, "--url-file", "testdata/urls-invalid.txt")
+	stdout, stderr, err := runSnagLaunch("--force-headless", "-d", tmpDir, "--url-file", testutil.Testdata("urls-invalid.txt"))
 
 	// Should process valid URLs and warn about invalid ones
 	output := stderr + stdout
@@ -2413,7 +2432,8 @@ func TestCLI_DoctorTempProfile(t *testing.T) {
 	assertNoError(t, err)
 	assertExitCode(t, err, 0)
 	assertContains(t, stdout, "snag Launch Profile")
-	assertContains(t, stdout, "ephemeral (--temp-profile)")
+	assertNotContains(t, stdout, "snag/chrome")
+	assertContains(t, stdout, "ephemeral")
 	_ = stderr
 }
 
@@ -2441,6 +2461,7 @@ func TestCLI_DoctorDoesNotCreateDefaultProfile(t *testing.T) {
 	assertExitCode(t, err, 0)
 	assertContains(t, stdout, "snag Launch Profile")
 	assertContains(t, stdout, "snag/chrome")
+	assertContains(t, stdout, "ephemeral")
 
 	profile := filepath.Join(home, ".local", "state", "snag", "chrome")
 	if runtime.GOOS == "darwin" {
@@ -2452,68 +2473,105 @@ func TestCLI_DoctorDoesNotCreateDefaultProfile(t *testing.T) {
 	_ = stderr
 }
 
-func TestBrowser_PersistentDefaultProfile(t *testing.T) {
+// TestBrowser_HeadlessDefaultProfileIsEphemeral guards against sharing the
+// persistent profile with headless launches: bot-defence cookies from one
+// headless visit would block every later fetch.
+func TestBrowser_HeadlessDefaultProfileIsEphemeral(t *testing.T) {
 	if !isBrowserAvailable() {
 		t.Skip("Browser not available, skipping browser integration test")
 	}
 
 	cleanupOrphanedBrowsers()
 
-	home := t.TempDir()
-	env := testEnv(map[string]string{"HOME": home}, "XDG_STATE_HOME")
-	profile := filepath.Join(home, ".local", "state", "snag", "chrome")
-	if runtime.GOOS == "darwin" {
-		profile = filepath.Join(home, "Library", "Application Support", "snag", "chrome")
-	}
-
 	server := startTestServer(t)
 	url := server.URL + "/simple.html"
-	port := "19551"
 
-	stdout, stderr, err := runSnagCmd(env, "--force-headless", "--port", port, "--verbose", url)
-	assertNoError(t, err)
-	assertExitCode(t, err, 0)
-	assertContains(t, stdout, "Example Heading")
-	assertContains(t, stderr, profile)
+	for _, args := range [][]string{
+		{"--force-headless", "--verbose", url},
+		{"--user-data-dir", "", "--force-headless", "--verbose", url},
+	} {
+		home := t.TempDir()
+		env := testEnv(map[string]string{"HOME": home}, "XDG_STATE_HOME")
+		profile := filepath.Join(home, ".local", "state", "snag", "chrome")
+		if runtime.GOOS == "darwin" {
+			profile = filepath.Join(home, "Library", "Application Support", "snag", "chrome")
+		}
 
-	if _, err := os.Stat(profile); err != nil {
-		t.Fatalf("expected persistent profile %s after launch: %v\nstderr=%s", profile, err, stderr)
-	}
+		stdout, stderr, err := runSnagCmd(env, args...)
+		assertNoError(t, err)
+		assertExitCode(t, err, 0)
+		assertContains(t, stdout, "Example Heading")
+		assertContains(t, stderr, "ephemeral")
 
-	_, _, killErr := runSnag("--kill-browser", "--port", port)
-	assertNoError(t, killErr)
-	if _, err := os.Stat(profile); err != nil {
-		t.Fatalf("--kill-browser must not remove %s: %v", profile, err)
+		if _, err := os.Stat(profile); !os.IsNotExist(err) {
+			t.Fatalf("headless launch %v must not create %s", args, profile)
+		}
 	}
 }
 
-func TestBrowser_EmptyUserDataDirFallsThroughToDefault(t *testing.T) {
+// TestBrowser_BusyPageReturnsWithinSettleLimit guards the settle cap: a page
+// that polls forever never goes quiet, and must not hang the fetch.
+func TestBrowser_BusyPageReturnsWithinSettleLimit(t *testing.T) {
+	if !isBrowserAvailable() {
+		t.Skip("Browser not available, skipping browser integration test")
+	}
+
+	server := startTestServer(t)
+	url := server.URL + "/busy.html"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, snagBin, "--force-headless", "--verbose", "--timeout", "30", url)
+	cmd.Dir = workDir
+
+	start := time.Now()
+	stdoutBytes, stderrBytes, err := runCommand(cmd)
+	elapsed := time.Since(start)
+
+	if ctx.Err() != nil {
+		t.Fatalf("snag hung on a page that never goes quiet; stderr=%s", stderrBytes)
+	}
+	if err != nil {
+		t.Fatalf("snag failed: %v; stderr=%s", err, stderrBytes)
+	}
+	assertContains(t, string(stdoutBytes), "Busy Page")
+	assertContains(t, string(stderrBytes), "Page still active after")
+	// Launch plus the 10s settle cap; far below the 30s --timeout.
+	if elapsed > 25*time.Second {
+		t.Errorf("fetch took %s, want under 25s (settle cap not applied)", elapsed)
+	}
+}
+
+// TestBrowser_ConcurrentHeadlessLaunches checks parallel runs do not attach
+// to each other's headless browser or contend for one profile.
+func TestBrowser_ConcurrentHeadlessLaunches(t *testing.T) {
 	if !isBrowserAvailable() {
 		t.Skip("Browser not available, skipping browser integration test")
 	}
 
 	cleanupOrphanedBrowsers()
 
-	home := t.TempDir()
-	env := testEnv(map[string]string{"HOME": home}, "XDG_STATE_HOME")
-	profile := filepath.Join(home, ".local", "state", "snag", "chrome")
-	if runtime.GOOS == "darwin" {
-		profile = filepath.Join(home, "Library", "Application Support", "snag", "chrome")
-	}
-
 	server := startTestServer(t)
 	url := server.URL + "/simple.html"
-	port := "19554"
 
-	stdout, stderr, err := runSnagCmd(env, "--user-data-dir", "", "--force-headless", "--port", port, "--verbose", url)
-	assertNoError(t, err)
-	assertExitCode(t, err, 0)
-	assertContains(t, stdout, "Example Heading")
-	assertContains(t, stderr, "--user-data-dir is empty, using default profile")
-	assertContains(t, stderr, profile)
-
-	if _, err := os.Stat(profile); err != nil {
-		t.Fatalf("empty --user-data-dir should create default profile %s: %v\nstderr=%s", profile, err, stderr)
+	const n = 4
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			stdout, stderr, err := runSnag("--force-headless", url)
+			if err == nil && !strings.Contains(stdout, "Example Heading") {
+				err = fmt.Errorf("missing content")
+			}
+			if err != nil {
+				err = fmt.Errorf("%w\nstderr=%s", err, stderr)
+			}
+			errs <- err
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -2565,13 +2623,4 @@ func TestBrowser_UserDataDirOverride(t *testing.T) {
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("user-data-dir %s missing after launch: %v", dir, err)
 	}
-}
-
-// min is a polyfill for compatibility with Go versions prior to 1.21
-// (min became a built-in function in Go 1.21)
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

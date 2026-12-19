@@ -209,7 +209,8 @@ Browser Detection
 
 snag Launch Profile
 ───────────────────
-  Path:            ✓ ~/Library/Application Support/snag/chrome
+  Visible:         ✓ ~/Library/Application Support/snag/chrome
+  Headless:        ephemeral
 
 Detected Browser Profile
 ────────────────────────
@@ -249,7 +250,8 @@ Browser Detection
 
 snag Launch Profile
 ───────────────────
-  Path:            ✗ ~/.local/state/snag/chrome
+  Visible:         ✗ ~/.local/state/snag/chrome
+  Headless:        ephemeral
 
 Connection Status
 ─────────────────

@@ -8,11 +8,14 @@ package browser
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/launcher/flags"
@@ -97,7 +100,7 @@ func TestDefaultLaunchProfile_DoesNotCreate(t *testing.T) {
 }
 
 func TestResolveLaunchProfile_Temp(t *testing.T) {
-	got, err := ResolveLaunchProfile("/some/path", true)
+	got, err := ResolveLaunchProfile("/some/path", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +117,7 @@ func TestResolveLaunchProfile_Temp(t *testing.T) {
 
 func TestResolveLaunchProfile_OverrideStatOnly(t *testing.T) {
 	dir := t.TempDir()
-	got, err := ResolveLaunchProfile(dir, false)
+	got, err := ResolveLaunchProfile(dir, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +132,7 @@ func TestResolveLaunchProfile_OverrideStatOnly(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	got, err = ResolveLaunchProfile(file, false)
+	got, err = ResolveLaunchProfile(file, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +141,7 @@ func TestResolveLaunchProfile_OverrideStatOnly(t *testing.T) {
 	}
 
 	missing := filepath.Join(dir, "missing")
-	got, err = ResolveLaunchProfile(missing, false)
+	got, err = ResolveLaunchProfile(missing, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +158,7 @@ func TestResolveLaunchProfile_DefaultDoesNotCreate(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 
-	got, err := ResolveLaunchProfile("", false)
+	got, err := ResolveLaunchProfile("", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +170,20 @@ func TestResolveLaunchProfile_DefaultDoesNotCreate(t *testing.T) {
 	}
 	if _, err := os.Stat(got.Path); !os.IsNotExist(err) {
 		t.Fatalf("ResolveLaunchProfile must not create %s", got.Path)
+	}
+}
+
+func TestResolveLaunchProfile_HeadlessDefaultIsEphemeral(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	got, err := ResolveLaunchProfile("", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Ephemeral || got.Path != "" {
+		t.Errorf("headless default = %+v, want ephemeral", got)
 	}
 }
 
@@ -185,39 +202,139 @@ func TestEnsureUserDataDir_CreatesOwnerOnly(t *testing.T) {
 	}
 }
 
-func TestApplyLaunchProfile_TempLeavesRodDir(t *testing.T) {
-	l := launcher.New()
-	rodDir := l.Get(flags.UserDataDir)
-	if rodDir == "" {
-		t.Fatal("rod default user-data-dir should be set")
-	}
-
+// isolateProfileEnv points HOME, XDG_STATE_HOME, and TMPDIR at fresh
+// directories and returns the temp dir ephemeral profiles are created in.
+func isolateProfileEnv(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
+	tmp := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("TMPDIR", tmp)
+	return tmp
+}
 
-	bm := &BrowserManager{tempProfile: true}
-	got, err := bm.applyLaunchProfile(l)
-	if err != nil {
-		t.Fatal(err)
+func assertEphemeralLaunch(t *testing.T, bm *BrowserManager, l *launcher.Launcher, tmp string) {
+	t.Helper()
+	dir := l.Get(flags.UserDataDir)
+	if filepath.Dir(dir) != tmp || !strings.HasPrefix(filepath.Base(dir), ephemeralProfilePrefix) {
+		t.Errorf("user-data-dir = %q, want %s* under %s", dir, ephemeralProfilePrefix, tmp)
 	}
-	if dir := got.Get(flags.UserDataDir); dir != rodDir {
-		t.Errorf("temp profile user-data-dir = %q, want rod default %q", dir, rodDir)
+	if got := bm.ephemeralDir(); got != dir {
+		t.Errorf("ephemeralDir() = %q, want %q so close deletes it", got, dir)
 	}
-
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("ephemeral dir %q should exist with mode 0700: %v", dir, err)
+	}
 	def, err := DefaultLaunchProfile()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rodDir == def {
-		t.Fatal("rod default dir must not be the persistent snag profile")
-	}
 	if _, err := os.Stat(def); !os.IsNotExist(err) {
-		t.Fatalf("--temp-profile must not create %s", def)
+		t.Fatalf("ephemeral launch must not create %s", def)
 	}
 }
 
-func TestApplyLaunchProfile_DefaultCreatesUnderHome(t *testing.T) {
+func TestApplyLaunchProfile_TempProfileIsEphemeral(t *testing.T) {
+	tmp := isolateProfileEnv(t)
+	bm := &BrowserManager{tempProfile: true}
+	l, err := bm.applyLaunchProfile(launcher.New(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEphemeralLaunch(t, bm, l, tmp)
+}
+
+func TestApplyLaunchProfile_HeadlessDefaultIsEphemeral(t *testing.T) {
+	tmp := isolateProfileEnv(t)
+	bm := &BrowserManager{}
+	l, err := bm.applyLaunchProfile(launcher.New(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEphemeralLaunch(t, bm, l, tmp)
+	if bm.userDataDir != "" {
+		t.Errorf("userDataDir input = %q, want unchanged empty", bm.userDataDir)
+	}
+}
+
+func TestSweepEphemeralProfiles(t *testing.T) {
+	tmp := isolateProfileEnv(t)
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip(err)
+	}
+	old := time.Now().Add(-2 * abandonedProfileAge)
+
+	mk := func(name, lockTarget string, mtime time.Time) string {
+		dir := filepath.Join(tmp, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if lockTarget != "" {
+			if err := os.Symlink(lockTarget, filepath.Join(dir, chromeSingletonLock)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chtimes(dir, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	live := fmt.Sprintf("%s-%d", host, os.Getpid())
+	dead := fmt.Sprintf("%s-%d", host, deadPID(t))
+
+	tests := []struct {
+		name string
+		dir  string
+		keep bool
+	}{
+		{"stale lock", mk(ephemeralProfilePrefix+"stale", dead, time.Now()), false},
+		{"unlocked and old", mk(ephemeralProfilePrefix+"closed", "", old), false},
+		{"live lock", mk(ephemeralProfilePrefix+"live", live, old), true},
+		{"unlocked and fresh", mk(ephemeralProfilePrefix+"launching", "", time.Now()), true},
+		{"other host lock", mk(ephemeralProfilePrefix+"remote", "other-"+dead, old), true},
+		{"not snag's", mk("rod-user-data", dead, old), true},
+	}
+
+	sweepEphemeralProfiles()
+
+	for _, tt := range tests {
+		_, err := os.Stat(tt.dir)
+		if kept := err == nil; kept != tt.keep {
+			t.Errorf("%s: kept = %v, want %v", tt.name, kept, tt.keep)
+		}
+	}
+}
+
+func TestDiscardFailedLaunch_RemovesEphemeralDir(t *testing.T) {
+	isolateProfileEnv(t)
+	bm := &BrowserManager{}
+	l, err := bm.applyLaunchProfile(launcher.New(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := bm.ephemeralDir()
+	bm.discardFailedLaunch(l)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("failed launch must remove %s", dir)
+	}
+	if got := bm.ephemeralDir(); got != "" {
+		t.Errorf("ephemeralDir() = %q, want cleared", got)
+	}
+}
+
+func TestLaunchPort(t *testing.T) {
+	bm := &BrowserManager{port: 9333}
+	if got := bm.launchPort(true); got != 0 {
+		t.Errorf("headless launch port = %d, want 0 (Chrome picks a free port)", got)
+	}
+	if got := bm.launchPort(false); got != 9333 {
+		t.Errorf("visible launch port = %d, want 9333", got)
+	}
+}
+
+func TestApplyLaunchProfile_VisibleDefaultCreatesUnderHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
@@ -228,12 +345,18 @@ func TestApplyLaunchProfile_DefaultCreatesUnderHome(t *testing.T) {
 	}
 
 	bm := &BrowserManager{}
-	l, err := bm.applyLaunchProfile(launcher.New())
+	l, err := bm.applyLaunchProfile(launcher.New(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bm.userDataDir != want {
-		t.Errorf("manager userDataDir = %q, want %q", bm.userDataDir, want)
+	if bm.profile.Path != want {
+		t.Errorf("resolved profile = %q, want %q", bm.profile.Path, want)
+	}
+	if bm.userDataDir != "" {
+		t.Errorf("userDataDir input = %q, want unchanged empty", bm.userDataDir)
+	}
+	if bm.ephemeralDir() != "" {
+		t.Error("persistent profile must not be marked ephemeral (close would delete it)")
 	}
 	if got := l.Get(flags.UserDataDir); got != want {
 		t.Errorf("launcher user-data-dir = %q, want %q", got, want)
@@ -250,7 +373,7 @@ func TestApplyLaunchProfile_DefaultCreatesUnderHome(t *testing.T) {
 func TestApplyLaunchProfile_CreatesMissing(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "missing-profile")
 	bm := &BrowserManager{userDataDir: dir}
-	l, err := bm.applyLaunchProfile(launcher.New())
+	l, err := bm.applyLaunchProfile(launcher.New(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +386,9 @@ func TestApplyLaunchProfile_CreatesMissing(t *testing.T) {
 	}
 	if got := l.Get(flags.UserDataDir); got != dir {
 		t.Errorf("launcher user-data-dir = %q, want %q", got, dir)
+	}
+	if bm.ephemeralDir() != "" {
+		t.Error("--user-data-dir must not be marked ephemeral (close would delete it)")
 	}
 }
 
@@ -310,36 +436,44 @@ func TestProfileLockPresent_DanglingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !profileLockPresent(dir) {
-		t.Fatal("dangling SingletonLock symlink should count")
+		t.Fatal("unparsable SingletonLock symlink should count")
 	}
 }
 
-func TestExtraInstanceSuggestion(t *testing.T) {
-	got := extraInstanceSuggestion(9222)
-	if !strings.Contains(got, "--port 9223") {
-		t.Errorf("default port suggestion = %q, want --port 9223", got)
+func TestProfileLockPresent_LiveAndStale(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip(err)
 	}
-	if !strings.Contains(got, "--temp-profile") || !strings.Contains(got, "--force-headless") {
-		t.Errorf("default port suggestion = %q, want isolation flags", got)
+	tests := []struct {
+		name   string
+		target string
+		want   bool
+	}{
+		{"live local pid", fmt.Sprintf("%s-%d", host, os.Getpid()), true},
+		{"dead local pid", fmt.Sprintf("%s-%d", host, deadPID(t)), false},
+		{"other host", fmt.Sprintf("not-%s-%d", host, deadPID(t)), true},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Symlink(tt.target, filepath.Join(dir, chromeSingletonLock)); err != nil {
+				t.Fatal(err)
+			}
+			if got := profileLockPresent(dir); got != tt.want {
+				t.Errorf("profileLockPresent(%q) = %v, want %v", tt.target, got, tt.want)
+			}
+		})
+	}
+}
 
-	got = extraInstanceSuggestion(0)
-	if !strings.Contains(got, "--port 9223") {
-		t.Errorf("unset port suggestion = %q, want --port 9223", got)
+func deadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Skip(err)
 	}
-
-	got = extraInstanceSuggestion(9223)
-	if !strings.Contains(got, "--port 9223") {
-		t.Errorf("custom port suggestion = %q, want --port 9223", got)
-	}
-	if strings.Contains(got, "--port 9224") {
-		t.Errorf("custom port suggestion bumped the port: %q", got)
-	}
-
-	got = extraInstanceSuggestion(9333)
-	if !strings.Contains(got, "--port 9333") {
-		t.Errorf("non-default port suggestion = %q, want --port 9333", got)
-	}
+	return cmd.Process.Pid
 }
 
 func TestWrapLaunchError_ProfileLock(t *testing.T) {
@@ -347,7 +481,7 @@ func TestWrapLaunchError_ProfileLock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, chromeSingletonLock), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	bm := &BrowserManager{userDataDir: dir, port: 9222}
+	bm := &BrowserManager{profile: LaunchProfile{Path: dir, Exists: true}}
 	err := bm.wrapLaunchError(errors.New("rod boom"))
 	if !errors.Is(err, ErrProfileInUse) {
 		t.Fatalf("got %v, want ErrProfileInUse", err)
@@ -361,19 +495,19 @@ func TestWrapLaunchError_ProfileLock(t *testing.T) {
 }
 
 func TestWrapLaunchError_NoLock(t *testing.T) {
-	bm := &BrowserManager{userDataDir: t.TempDir()}
+	bm := &BrowserManager{profile: LaunchProfile{Path: t.TempDir(), Exists: true}}
 	err := bm.wrapLaunchError(errors.New("rod boom"))
 	if errors.Is(err, ErrProfileInUse) {
 		t.Fatal("unlocked profile should not be ErrProfileInUse")
 	}
 }
 
-func TestWrapLaunchError_TempProfileIgnoresLock(t *testing.T) {
+func TestWrapLaunchError_EphemeralIgnoresLock(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, chromeSingletonLock), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	bm := &BrowserManager{userDataDir: dir, tempProfile: true}
+	bm := &BrowserManager{profile: LaunchProfile{Path: dir, Ephemeral: true, Exists: true}}
 	err := bm.wrapLaunchError(errors.New("rod boom"))
 	if errors.Is(err, ErrProfileInUse) {
 		t.Fatal("temp profile should not report in-use")

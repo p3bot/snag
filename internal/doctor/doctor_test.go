@@ -197,19 +197,22 @@ func TestFormatPortStatus(t *testing.T) {
 // TestDoctorReportString tests the full String() output.
 func TestDoctorReportString(t *testing.T) {
 	report := &DoctorReport{
-		SnagVersion:       "0.0.5",
-		LatestVersion:     "0.0.6",
-		GoVersion:         "go1.25.3",
-		OS:                "darwin",
-		Arch:              "arm64",
-		WorkingDir:        "/Users/test/projects/snag",
-		BrowserName:       "Chrome",
-		BrowserPath:       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		BrowserVersion:    "Google Chrome 141.0.7390.123",
-		ProfilePath:       "/Users/test/Library/Application Support/Google/Chrome",
-		ProfileExists:     true,
-		SnagProfilePath:   "/Users/test/Library/Application Support/snag/chrome",
-		SnagProfileExists: true,
+		SnagVersion:    "0.0.5",
+		LatestVersion:  "0.0.6",
+		GoVersion:      "go1.25.3",
+		OS:             "darwin",
+		Arch:           "arm64",
+		WorkingDir:     "/Users/test/projects/snag",
+		BrowserName:    "Chrome",
+		BrowserPath:    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		BrowserVersion: "Google Chrome 141.0.7390.123",
+		ProfilePath:    "/Users/test/Library/Application Support/Google/Chrome",
+		ProfileExists:  true,
+		VisibleProfile: browser.LaunchProfile{
+			Path:   "/Users/test/Library/Application Support/snag/chrome",
+			Exists: true,
+		},
+		HeadlessProfile: browser.LaunchProfile{Ephemeral: true},
 		DefaultPortStatus: &PortStatus{
 			Port:     9222,
 			Running:  true,
@@ -519,11 +522,11 @@ func TestCollectDoctorInfo_DefaultPort(t *testing.T) {
 	if report.CustomPortStatus != nil {
 		t.Error("CustomPortStatus should be nil when port is default 9222")
 	}
-	if report.SnagProfileEphemeral {
-		t.Error("default snag profile should not be ephemeral")
+	if report.VisibleProfile.Ephemeral || report.VisibleProfile.Path == "" {
+		t.Errorf("visible profile = %+v, want persistent path", report.VisibleProfile)
 	}
-	if report.SnagProfilePath == "" {
-		t.Error("SnagProfilePath should be resolved")
+	if !report.HeadlessProfile.Ephemeral {
+		t.Errorf("headless profile = %+v, want ephemeral", report.HeadlessProfile)
 	}
 }
 
@@ -532,11 +535,10 @@ func TestCollectDoctorInfo_TempProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectDoctorInfo() returned error: %v", err)
 	}
-	if !report.SnagProfileEphemeral {
-		t.Error("TempProfile should mark snag profile ephemeral")
-	}
-	if report.SnagProfilePath != "" {
-		t.Errorf("ephemeral path = %q, want empty", report.SnagProfilePath)
+	for _, p := range []browser.LaunchProfile{report.VisibleProfile, report.HeadlessProfile} {
+		if !p.Ephemeral || p.Path != "" {
+			t.Errorf("profile = %+v, want ephemeral with no path", p)
+		}
 	}
 }
 
@@ -546,11 +548,10 @@ func TestCollectDoctorInfo_UserDataDirDoesNotCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectDoctorInfo() returned error: %v", err)
 	}
-	if report.SnagProfilePath != missing {
-		t.Errorf("SnagProfilePath = %q, want %q", report.SnagProfilePath, missing)
-	}
-	if report.SnagProfileExists {
-		t.Error("missing override should not exist")
+	for _, p := range []browser.LaunchProfile{report.VisibleProfile, report.HeadlessProfile} {
+		if p.Path != missing || p.Exists {
+			t.Errorf("profile = %+v, want missing override %q", p, missing)
+		}
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("CollectDoctorInfo must not create %s", missing)

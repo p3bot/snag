@@ -47,7 +47,7 @@ func TestTextRequiredGuidance(t *testing.T) {
 		"## Authenticated Page",
 		"--temp-profile",
 		"--user-data-dir",
-		"singleton",
+		"private port",
 		`snag -t "pattern"`,
 	}
 	for _, n := range needles {
